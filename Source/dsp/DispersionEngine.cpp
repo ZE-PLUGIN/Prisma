@@ -51,6 +51,18 @@ double DispersionEngine::stageGroupDelaySamples (double centerHz, double q, doub
     return delay (a2, a1, 1.0) - delay (1.0, a1, a2);
 }
 
+double DispersionEngine::stagePhaseRadians (double centerHz, double q, double sr, double hz)
+{
+    // Num allpass, numerador = e^{-j2ω} × conjugado do denominador D, então
+    // fase = -2ω - 2·arg D(e^{jω}). arg D não dá a volta (polos dentro do círculo).
+    double a1 = 0.0, a2 = 0.0;
+    allpassCoefficients (clampD (centerHz, 1.0, 0.49 * sr), std::max (q, (double) kMinQ), sr, a1, a2);
+
+    const double w = 2.0 * kPi * hz / sr;
+    const auto d = 1.0 + a1 * std::polar (1.0, -w) + a2 * std::polar (1.0, -2.0 * w);
+    return -2.0 * w - 2.0 * std::arg (d);
+}
+
 void DispersionEngine::prepare (double newSampleRate, int numChannels)
 {
     sampleRate = newSampleRate > 0.0 ? newSampleRate : 48000.0;
@@ -66,6 +78,7 @@ void DispersionEngine::reset()
     lp1.clear(); lp2.clear(); hp1.clear(); hp2.clear();
     needsSnap = true;
     envLevel = envOffset = 0.0;
+    envRising = false;
     appliedHz = appliedQ = appliedCut = -1.0;
     activeStages = 0;
 }
@@ -80,7 +93,7 @@ void DispersionEngine::noteOn (int noteNumber, const Params& p)
     note = noteNumber;
 
     if (p.envOn && p.midiMode && (p.envRetrigger || ! legato))
-        envLevel = 1.0;
+        envRising = true;            // sobe a partir do nível atual (0 depois de um envelope inteiro)
 }
 
 void DispersionEngine::noteOff (int noteNumber)
@@ -197,10 +210,14 @@ void DispersionEngine::process (float* const* data, int numChannels, int numSamp
 
     const bool envActive = p.envOn && p.midiMode;
     if (! envActive)
+    {
         envLevel = 0.0;
+        envRising = false;
+    }
 
     const double glideSamples = std::max ((double) p.glideMs, kMinSmoothMs) * 0.001 * sampleRate;
     const double envSamples = clampD (p.envDecayMs, 1.0, 5000.0) * 0.001 * sampleRate / kEnvTimeConstants;
+    const double attackSamples = clampD (p.envAttackMs, 0.0, 5000.0) * 0.001 * sampleRate;
     const double ceilingLog2 = std::log2 (clampD (p.envCeiling, 20.0, 0.45 * sampleRate));
     const double envRange = clampD (p.envOctaves, 0.0, 12.0);
 
@@ -221,12 +238,21 @@ void DispersionEngine::process (float* const* data, int numChannels, int numSamp
         if (std::abs (currentLog2 - targetLog2) < 1.0e-5)
             currentLog2 = targetLog2;
 
-        // Envelope: começa até envRange oitavas acima, sem passar do Teto
-        envOffset = 0.0;
-        if (envLevel > 0.0)
+        // Envelope: sobe (Attack) até envRange oitavas acima, sem passar do Teto, e cai (Decay)
+        const bool decaying = ! envRising;
+
+        if (envRising)
         {
-            const double room = clampD (ceilingLog2 - currentLog2, 0.0, envRange);
-            envOffset = envLevel * room;
+            envLevel = attackSamples < 1.0 ? 1.0 : std::min (1.0, envLevel + length / attackSamples);
+            if (envLevel >= 1.0)
+                envRising = false;   // o Decay começa no próximo trecho
+        }
+
+        const double room = clampD (ceilingLog2 - currentLog2, 0.0, envRange);
+        envOffset = envLevel * room;
+
+        if (decaying && envLevel > 0.0)
+        {
             envLevel *= std::exp (-length / envSamples);
             if (envLevel < 1.0e-4)
                 envLevel = 0.0;

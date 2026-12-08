@@ -61,7 +61,7 @@ private:
         std::atomic<float>* semitones; std::atomic<float>* fine;
         std::atomic<float>* envOn;     std::atomic<float>* envOctaves;
         std::atomic<float>* envCeiling; std::atomic<float>* envDecay;
-        std::atomic<float>* envRetrigger;
+        std::atomic<float>* envRetrigger; std::atomic<float>* envAttack;
     } raw {};
 
     prisma::DispersionEngine engine;

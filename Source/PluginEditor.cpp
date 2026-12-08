@@ -72,9 +72,11 @@ PrismaEditor::PrismaEditor (PrismaProcessor& p)
     // ENVELOPE (só no modo MIDI)
     envToggle       = &addToggle ("envon",     { 588, 276, 150, 28 });
     retriggerToggle = &addToggle ("envretrig", { 750, 276, 150, 28 });
-    envKnobs = { &addKnob ("envoct",   "Env",   { 588, 312, kKnobW, kKnobH }),
-                 &addKnob ("envceil",  "Teto",  { 698, 312, kKnobW, kKnobH }),
-                 &addKnob ("envdecay", "Decay", { 808, 312, kKnobW, kKnobH }) };
+    // Quatro knobs mais estreitos para caber no painel: Env, Teto, Attack, Decay
+    envKnobs = { &addKnob ("envoct",    "Env",    { 586, 312, 80, kKnobH }),
+                 &addKnob ("envceil",   "Teto",   { 666, 312, 80, kKnobH }),
+                 &addKnob ("envattack", "Attack", { 746, 312, 80, kKnobH }),
+                 &addKnob ("envdecay",  "Decay",  { 826, 312, 80, kKnobH }) };
 
     setResizable (true, true);
     setResizeLimits (kWidth * 3 / 4, kHeight * 3 / 4, kWidth * 2, kHeight * 2);
@@ -155,7 +157,8 @@ void PrismaEditor::paintCanvas (juce::Graphics& g)
 
 void PrismaEditor::paintCurve (juce::Graphics& g)
 {
-    // Atraso de cada frequência (ms), calculado pela fórmula dos filtros, não medido
+    // Atraso de cada frequência (ms, área) e fase (linha em serra, de 0° a -360°: um dente
+    // por estágio), calculados pela fórmula dos filtros, não medidos
     const auto area = curveArea.toFloat();
     g.setColour (background);
     g.fillRoundedRectangle (area, 4.0f);
@@ -174,8 +177,10 @@ void PrismaEditor::paintCurve (juce::Graphics& g)
         return area.getX() + area.getWidth() * (float) (std::log (hz / 20.0) / std::log (1000.0));
     };
 
-    constexpr int kPoints = 220;
+    // Muitos pontos: com 15 estágios e Q alto os dentes ficam estreitos perto do centro
+    constexpr int kPoints = 720;
     std::array<double, kPoints> delayMs {};
+    std::array<double, kPoints> phase {};
     double peak = 0.0;
 
     for (int i = 0; i < kPoints; ++i)
@@ -183,6 +188,7 @@ void PrismaEditor::paintCurve (juce::Graphics& g)
         const double hz = 20.0 * std::pow (1000.0, i / (double) (kPoints - 1));
         const double samples = prisma::DispersionEngine::stageGroupDelaySamples (center, q, sr, hz);
         delayMs[(size_t) i] = juce::jmax (0.0, stages * samples / sr * 1000.0);
+        phase[(size_t) i] = stages * prisma::DispersionEngine::stagePhaseRadians (center, q, sr, hz);
         peak = juce::jmax (peak, delayMs[(size_t) i]);
     }
 
@@ -232,14 +238,47 @@ void PrismaEditor::paintCurve (juce::Graphics& g)
     g.setColour (accent);
     g.strokePath (outline, juce::PathStrokeType (1.5f));
 
+    // Fase dobrada entre 0° (topo) e -360° (base): a cada volta completa a linha
+    // desce até a base e recomeça no topo, formando a serra
+    constexpr double twoPi = 6.28318530717958647692;
+    juce::Path saw;
+    int previousTurn = 0;
+
+    for (int i = 0; i < kPoints; ++i)
+    {
+        const double value = phase[(size_t) i];
+        const int turn = (int) std::ceil (value / twoPi);
+        const double wrapped = value - turn * twoPi;                 // de 0 (inclusive) a -2π
+        const float x = area.getX() + area.getWidth() * (float) i / (float) (kPoints - 1);
+        const float y = area.getY() + area.getHeight() * (float) (-wrapped / twoPi);
+
+        if (i == 0)
+            saw.startNewSubPath (x, y);
+        else if (turn != previousTurn)
+        {
+            saw.lineTo (x, area.getBottom());                          // fim do dente
+            saw.startNewSubPath (x, area.getY());                      // próximo dente
+            saw.lineTo (x, y);
+        }
+        else
+            saw.lineTo (x, y);
+
+        previousTurn = turn;
+    }
+
+    g.setColour (textColour.withAlpha (0.55f));
+    g.strokePath (saw, juce::PathStrokeType (1.2f));
+
     // Centro atual (anda com o glide e o envelope)
     const float cx = xFor (juce::jlimit (20.0, 20000.0, center));
     g.setColour (textColour.withAlpha (0.7f));
     g.drawVerticalLine (juce::roundToInt (cx), area.getY(), area.getBottom());
 
     g.setColour (dimText);
-    g.drawText (juce::String::fromUTF8 ("atraso · escala ") + juce::String (juce::roundToInt (scale)) + " ms",
-                juce::Rectangle<float> (area.getX() + 6.0f, area.getY() + 3.0f, 200.0f, 14.0f),
+    g.drawText (juce::String::fromUTF8 ("atraso (área, escala ") + juce::String (juce::roundToInt (scale))
+                    + juce::String::fromUTF8 (" ms) · fase (serra, 0° a -360°): ") + juce::String (stages)
+                    + juce::String::fromUTF8 (stages == 1 ? " dente" : " dentes"),
+                juce::Rectangle<float> (area.getX() + 6.0f, area.getY() + 3.0f, 400.0f, 14.0f),
                 juce::Justification::centredLeft);
     g.setColour (textColour);
     g.drawText (juce::String (peak, 1) + " ms",

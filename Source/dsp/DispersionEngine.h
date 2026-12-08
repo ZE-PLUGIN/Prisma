@@ -9,8 +9,10 @@
 //   base: a nota MIDI (modo MIDI, depois da primeira nota) ou o campo Frequency.
 //   A nota fica em "sample and hold": vale a última nota tocada até chegar outra;
 //   soltar a nota não muda o centro.
-//   Envelope (só no modo MIDI): a cada nota o centro começa Env oitavas acima,
-//   nunca acima do Teto, e cai até a nota com curva exponencial em oitavas.
+//   Envelope (só no modo MIDI): a cada nota o centro sobe até Env oitavas acima,
+//   nunca acima do Teto, no tempo do Attack (subida linear em oitavas; 0 = começa
+//   lá em cima), e depois cai até a nota com curva exponencial em oitavas.
+//   Um redisparo durante o envelope sobe a partir de onde ele está, sem salto.
 //   Com o redisparo em legato desligado, uma nota que chega com outra ainda
 //   segurada muda o centro (com o Glide), mas não recomeça o envelope.
 //
@@ -42,7 +44,8 @@ struct Params
     bool  envOn       = false;   // envelope de frequência por nota (só no modo MIDI)
     float envOctaves  = 3.0f;    // 0 a 10 oitavas acima do centro, no início da nota
     float envCeiling  = 20000.0f;// Hz; o envelope nunca começa acima disto
-    float envDecayMs  = 150.0f;  // 5 a 1500 ms até chegar praticamente à nota
+    float envAttackMs = 0.0f;    // 0 a 500 ms da nota até o pico
+    float envDecayMs  = 150.0f;  // 5 a 1500 ms do pico até chegar praticamente à nota
     bool  envRetrigger = true;   // true: dispara em toda nota, mesmo em legato
 
     bool  subMono    = false;   // liga o sub mono
@@ -84,6 +87,11 @@ public:
                                      double& a1, double& a2);
     static double stageGroupDelaySamples (double centerHz, double q, double sampleRate, double hz);
 
+    // Fase de um estágio em radianos, contínua (sem dar a volta): vai de 0 nos graves
+    // a -2π na metade da taxa de amostragem, passando por -π no centro.
+    // N estágios = N × isso; dobrada em ±180° vira a "serra", com um dente por estágio.
+    static double stagePhaseRadians (double centerHz, double q, double sampleRate, double hz);
+
 private:
     struct Biquad
     {
@@ -114,7 +122,8 @@ private:
 
     double currentLog2 = 0.0;      // log2 do centro com glide, sem envelope
     bool   needsSnap = true;       // primeira chamada: centro vai direto ao alvo
-    double envLevel = 0.0;         // 1 no disparo, cai até 0
+    double envLevel = 0.0;         // 0 a 1: fração das oitavas do envelope
+    bool   envRising = false;      // true durante o Attack
     double envOffset = 0.0;        // oitavas que o envelope soma agora
     double appliedHz = -1.0, appliedQ = -1.0, appliedCut = -1.0;
     double lastCenterHz = 200.0;

@@ -280,6 +280,7 @@ int main()
             p.envOctaves = u (rng) * 10.0f;
             p.envCeiling = 200.0f + u (rng) * 19800.0f;
             p.envDecayMs = 5.0f + u (rng) * 1495.0f;
+            p.envAttackMs = u (rng) > 0.5f ? 0.0f : u (rng) * 500.0f;
             p.envRetrigger = u (rng) > 0.5f;
 
             if (u (rng) > 0.9f)
@@ -426,6 +427,43 @@ int main()
         check (e.currentCenterHz() > 400.0, "redisparo desligado: nota separada ainda dispara");
     }
 
+    // 19b. Attack: o centro sobe da nota até o pico e depois cai
+    {
+        auto e = prepared();
+        Params p; p.envOn = true; p.envOctaves = 3.0f; p.envAttackMs = 50.0f; p.envDecayMs = 150.0f;
+        e.noteOn (45, p);                       // 110 Hz -> pico em 880 Hz
+        Stereo first (16);
+        run (e, first, p);
+        const double start = e.currentCenterHz();
+        Stereo toMiddle (1184);                 // 25 ms no total
+        run (e, toMiddle, p);
+        const double middle = e.currentCenterHz();
+        Stereo toPeak (1200);                   // 50 ms
+        run (e, toPeak, p);
+        const double peak = e.currentCenterHz();
+        Stereo rest (7200);                     // +150 ms de Decay
+        run (e, rest, p);
+        std::printf ("      attack 50 ms: início %.0f Hz, 25 ms %.0f Hz, 50 ms %.0f Hz, 200 ms %.1f Hz\n",
+                     start, middle, peak, e.currentCenterHz());
+        check (start < 120.0 && std::abs (middle - 311.0) < 15.0 && std::abs (peak - 880.0) < 5.0
+                   && std::abs (e.currentCenterHz() - 110.0) < 0.5,
+               "attack 50 ms: sobe de 110 a 880 Hz (311 Hz no meio, linear em oitavas), depois cai a 110 Hz");
+    }
+
+    // 19c. Redisparo no meio do Decay sobe a partir de onde está, sem salto para baixo
+    {
+        auto e = prepared();
+        Params p; p.envOn = true; p.envOctaves = 3.0f; p.envAttackMs = 50.0f; p.envDecayMs = 150.0f;
+        e.noteOn (45, p);
+        Stereo wait (4800);                     // 100 ms: pico passou, caindo
+        run (e, wait, p);
+        const double before = e.currentCenterHz();
+        e.noteOn (45, p);
+        Stereo first (16);
+        run (e, first, p);
+        check (e.currentCenterHz() >= before * 0.99, "redisparo durante o envelope não salta para baixo");
+    }
+
     // 20. Curva do atraso: fórmula bate com a aproximação analógica no centro
     {
         const double samples = DispersionEngine::stageGroupDelaySamples (110.0, 0.707, kSr, 110.0);
@@ -435,6 +473,55 @@ int main()
                      samples, samples / kSr * 1000.0, expected, high / kSr * 1000.0);
         check (std::abs (samples / expected - 1.0) < 0.03 && high / kSr * 1000.0 < 0.05,
                "atraso de um estágio em 110 Hz ≈ 4,1 ms; quase zero em 10 kHz");
+    }
+
+    // 20b. Fase: -180° no centro e um dente de serra por estágio
+    {
+        const double atCenter = DispersionEngine::stagePhaseRadians (110.0, 0.707, kSr, 110.0);
+
+        // Na tela a fase é dobrada entre 0° e -360°: cada volta completa (um estágio) é um dente.
+        auto teeth = [] (int stages, double q)
+        {
+            int wraps = 1;   // o primeiro dente começa em 0°
+            double previous = 0.0;
+            for (int i = 0; i <= 4000; ++i)
+            {
+                const double hz = 20.0 * std::pow (1000.0, i / 4000.0);
+                const double phase = stages * DispersionEngine::stagePhaseRadians (110.0, q, kSr, hz);
+                // cada passagem por -360°, -720°, ... começa um dente novo
+                if (i > 0 && std::floor (phase / (2.0 * kPi)) < std::floor (previous / (2.0 * kPi)))
+                    ++wraps;
+                previous = phase;
+            }
+            return wraps;
+        };
+
+        const int t4 = teeth (4, 0.707), t8 = teeth (8, 0.707), t15 = teeth (15, 1.41);
+        std::printf ("      fase no centro %.1f°; dentes: 4 estágios %d, 8 estágios %d, 15 estágios %d\n",
+                     atCenter * 180.0 / kPi, t4, t8, t15);
+        check (std::abs (atCenter + kPi) < 1.0e-6 && t4 == 4 && t8 == 8 && t15 == 15,
+               "fase: -180° no centro; um dente por estágio (4, 8, 15)");
+    }
+
+    // 20c. A fase calculada bate com a medida no áudio
+    {
+        auto e = prepared();
+        Params p; p.midiMode = false; p.frequency = 110.0f; p.amount = 3;
+        const double hz = 200.0;
+        auto s = sine (hz, 96000);
+        const auto input = s.l;
+        run (e, s, p);
+        std::complex<double> in {}, out {};
+        for (int i = 48000; i < 96000; ++i)
+        {
+            const auto ref = std::polar (1.0, -2.0 * kPi * hz * i / kSr);
+            in += (double) input[(size_t) i] * ref;
+            out += (double) s.l[(size_t) i] * ref;
+        }
+        const double measured = std::arg (out / in);
+        double predicted = std::remainder (3.0 * DispersionEngine::stagePhaseRadians (110.0, 0.707, kSr, hz), 2.0 * kPi);
+        double diff = std::remainder (measured - predicted, 2.0 * kPi);
+        check (std::abs (diff) < 0.01, "fase calculada = fase medida no áudio (3 estágios, 200 Hz)");
     }
 
     // 21. Curva do atraso confere com o áudio: atraso medido no centro

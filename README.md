@@ -21,7 +21,8 @@ dubstep e afins. Formatos: **CLAP** e **VST3** (AU no macOS). C++17 + JUCE 8. No
 | Envelope | ligado / desligado (desligado) | Só no modo MIDI: a cada nota o centro começa acima e cai até a nota |
 | Env | 0 a 10 oitavas (3) | Quantas oitavas acima o envelope começa |
 | Teto | 200 Hz a 20 kHz (20 kHz) | O envelope nunca começa acima disto |
-| Decay | 5 a 1500 ms (150 ms) | Tempo até o centro chegar à nota (queda exponencial em oitavas) |
+| Attack | 0 a 500 ms (0) | Tempo para o centro subir da nota até o pico (linear em oitavas). 0 = começa no pico |
+| Decay | 5 a 1500 ms (150 ms) | Tempo do pico até o centro chegar à nota (queda exponencial em oitavas) |
 | Legato | redispara / segue (redispara) | Segue: nota emendada em outra muda o centro (com Glide) sem recomeçar o envelope |
 | Sub mono | ligado / desligado (desligado) | Soma em mono o grave abaixo do corte |
 | Corte | 40 a 400 Hz (120 Hz) | Corte do sub mono (crossover Linkwitz-Riley 24 dB/oit) |
@@ -29,8 +30,10 @@ dubstep e afins. Formatos: **CLAP** e **VST3** (AU no macOS). C++17 + JUCE 8. No
 
 Centro = base × 2^(Oitava + Semitons/12 + Fine/12), mais o envelope. A base é a nota MIDI ou a Frequência.
 
-O gráfico no topo mostra o atraso (ms) de cada frequência, calculado pela fórmula dos filtros,
-com o centro atual marcado e a faixa do sub mono sombreada.
+O gráfico no topo mostra, por frequência, o atraso em ms (área) e a fase (linha em serra, dobrada
+entre 0° no topo e -360° na base). Cada estágio soma uma volta de fase, então o número de dentes é
+o Amount; com Q alto os dentes se apertam perto do centro. Tudo é calculado pela fórmula dos
+filtros (os testes conferem com o áudio), com o centro atual marcado e a faixa do sub mono sombreada.
 
 ### MIDI
 - MIDI mono: vale a **última nota tocada**. Soltar a nota não muda o centro (sample and hold).
@@ -89,7 +92,8 @@ Tests/EngineTests.cpp           testes automatizados do motor
 
 ## Limitações conhecidas
 - Mudar Amount, Sub mono ou Opção com o áudio tocando pode estalar.
-- O disparo do envelope muda o centro de uma vez no início da nota.
+- Com Attack em 0, o disparo do envelope muda o centro de uma vez no início da nota.
+- Um redisparo durante o envelope sobe a partir de onde ele está, sem salto.
 - Faixas e curvas são escolhas deste projeto; não é uma cópia do Disperser.
 
 ## Licenças

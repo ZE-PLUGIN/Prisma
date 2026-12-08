@@ -12,7 +12,7 @@ PrismaProcessor::PrismaProcessor()
     raw = { get ("midi"), get ("freq"), get ("octave"), get ("amount"), get ("q"),
             get ("glide"), get ("submono"), get ("subfreq"), get ("submode"),
             get ("semitones"), get ("fine"), get ("envon"), get ("envoct"),
-            get ("envceil"), get ("envdecay"), get ("envretrig") };
+            get ("envceil"), get ("envdecay"), get ("envretrig"), get ("envattack") };
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout PrismaProcessor::createLayout()
@@ -84,6 +84,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PrismaProcessor::createLayou
     ceilingRange.setSkewForCentre (2000.0f);
     number ("envceil", "Teto", ceilingRange, 20000.0f, " Hz", 0);
 
+    NormalisableRange<float> attackRange { 0.0f, 500.0f };
+    attackRange.setSkewForCentre (50.0f);
+    number ("envattack", "Attack", attackRange, 0.0f, " ms", 0);
+
     NormalisableRange<float> decayRange { 5.0f, 1500.0f };
     decayRange.setSkewForCentre (150.0f);
     number ("envdecay", "Decay", decayRange, 150.0f, " ms", 0);
@@ -122,6 +126,7 @@ prisma::Params PrismaProcessor::readParams() const
     p.envOn        = asBool (raw.envOn);
     p.envOctaves   = raw.envOctaves->load();
     p.envCeiling   = raw.envCeiling->load();
+    p.envAttackMs  = raw.envAttack->load();
     p.envDecayMs   = raw.envDecay->load();
     p.envRetrigger = asBool (raw.envRetrigger);
     return p;
