@@ -40,6 +40,11 @@ public:
     std::atomic<float> centerHzNow { 200.0f };
     std::atomic<int>   noteNow { -1 };
 
+    prisma::Params currentParams() const { return readParams(); }   // para a curva da interface
+
+    // Versão do formato salvo. 1: Oitava só valia no modo MIDI. 2: vale nos dois modos.
+    static constexpr int kStateVersion = 2;
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     prisma::Params readParams() const;
@@ -53,6 +58,10 @@ private:
         std::atomic<float>* q;       std::atomic<float>* glide;
         std::atomic<float>* subMono; std::atomic<float>* subFreq;
         std::atomic<float>* subMode;
+        std::atomic<float>* semitones; std::atomic<float>* fine;
+        std::atomic<float>* envOn;     std::atomic<float>* envOctaves;
+        std::atomic<float>* envCeiling; std::atomic<float>* envDecay;
+        std::atomic<float>* envRetrigger;
     } raw {};
 
     prisma::DispersionEngine engine;

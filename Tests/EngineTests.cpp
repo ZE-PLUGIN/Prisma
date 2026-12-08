@@ -3,6 +3,7 @@
 #include "dsp/DispersionEngine.h"
 
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <random>
 #include <vector>
@@ -146,7 +147,7 @@ int main()
     {
         auto e = prepared();
         Params p; p.octave = 1;
-        e.noteOn (33);                          // A1 = 55 Hz
+        e.noteOn (33, p);                          // A1 = 55 Hz
         auto s = sine (55.0, 4800);
         run (e, s, p);
         const bool first = std::abs (e.currentCenterHz() - 110.0) < 0.01;
@@ -164,7 +165,7 @@ int main()
     {
         auto e = prepared();
         Params p; p.octave = 0;
-        e.noteOn (40); e.noteOn (45);
+        e.noteOn (40, p); e.noteOn (45, p);
         auto s = sine (55.0, 4800);
         run (e, s, p);
         check (e.heldNote() == 45 && std::abs (e.currentCenterHz() - 110.0) < 0.01,
@@ -175,7 +176,7 @@ int main()
     {
         auto e = prepared();
         Params p; p.midiMode = false; p.frequency = 300.0f;
-        e.noteOn (33);
+        e.noteOn (33, p);
         auto s = sine (55.0, 2400);
         run (e, s, p);
         check (std::abs (e.currentCenterHz() - 300.0) < 0.01, "modo áudio: centro = Frequency, nota ignorada");
@@ -185,7 +186,7 @@ int main()
     {
         auto e = prepared();
         Params p; p.octave = 1; p.subMono = true; p.subFreq = 120.0f;
-        e.noteOn (28);                          // E1 = 41,2 Hz -> 82,4 Hz
+        e.noteOn (28, p);                          // E1 = 41,2 Hz -> 82,4 Hz
         auto s = sine (41.2, 4800);
         run (e, s, p);
         check (std::abs (e.currentCenterHz() - 120.0) < 0.01, "sub mono 120 Hz: centro de 82 Hz sobe para 120 Hz");
@@ -230,7 +231,7 @@ int main()
     {
         auto e = prepared();
         Params p; p.octave = 1; p.subMono = true; p.subMode = prisma::SubMode::B;
-        e.noteOn (28);
+        e.noteOn (28, p);
         auto s = sine (41.2, 4800);
         run (e, s, p);
         check (std::abs (e.currentCenterHz() - 82.407) < 0.01, "opção B: centro segue a nota (82,4 Hz)");
@@ -240,10 +241,10 @@ int main()
     {
         auto e = prepared();
         Params p; p.octave = 0; p.glideMs = 100.0f;
-        e.noteOn (45);                          // começa em 110 Hz (primeira nota vai direto)
+        e.noteOn (45, p);                          // começa em 110 Hz (primeira nota vai direto)
         auto s = sine (55.0, 480);
         run (e, s, p);
-        e.noteOn (57);                          // 220 Hz
+        e.noteOn (57, p);                          // 220 Hz
         Stereo shortBlock (480);                // 10 ms
         run (e, shortBlock, p);
         const double mid = e.currentCenterHz();
@@ -271,11 +272,20 @@ int main()
             p.q = u (rng) * 1.41f;
             p.glideMs = u (rng) * 500.0f;
             p.subMono = u (rng) > 0.5f;
-            p.subFreq = 60.0f + u (rng) * 140.0f;
+            p.subFreq = 40.0f + u (rng) * 360.0f;
             p.subMode = u (rng) > 0.5f ? prisma::SubMode::A : prisma::SubMode::B;
+            p.semitones = (int) (u (rng) * 13.0f) - 6;
+            p.fine = u (rng) * 2.0f - 1.0f;
+            p.envOn = u (rng) > 0.3f;
+            p.envOctaves = u (rng) * 10.0f;
+            p.envCeiling = 200.0f + u (rng) * 19800.0f;
+            p.envDecayMs = 5.0f + u (rng) * 1495.0f;
+            p.envRetrigger = u (rng) > 0.5f;
 
             if (u (rng) > 0.9f)
-                e.noteOn ((int) (u (rng) * 128.0f));
+                e.noteOn ((int) (u (rng) * 128.0f), p);
+            if (u (rng) > 0.9f)
+                e.noteOff ((int) (u (rng) * 128.0f));
 
             for (size_t i = 0; i < 64; ++i)
             {
@@ -304,6 +314,159 @@ int main()
         bool ok = true;
         for (float v : m) if (! std::isfinite (v)) ok = false;
         check (ok, "um canal só, com sub mono: saída finita");
+    }
+
+    // 14. Semitons e Fine no modo MIDI
+    {
+        auto e = prepared();
+        Params p; p.semitones = 7;
+        e.noteOn (45, p);                       // 110 Hz
+        auto s = sine (110.0, 4800);
+        run (e, s, p);
+        const bool fifth = std::abs (e.currentCenterHz() - 110.0 * std::pow (2.0, 7.0 / 12.0)) < 0.01;
+        p.semitones = -6; p.fine = 1.0f;
+        run (e, s, p);
+        check (fifth && std::abs (e.currentCenterHz() - 110.0 * std::pow (2.0, -5.0 / 12.0)) < 0.01,
+               "MIDI: +7 semitons = 164,8 Hz; -6 st + fine +1 = 82,4 Hz");
+    }
+
+    // 15. Oitava, Semitons e Fine também deslocam a Frequência no modo áudio
+    {
+        auto e = prepared();
+        Params p; p.midiMode = false; p.frequency = 200.0f; p.octave = 1; p.semitones = 3; p.fine = -0.5f;
+        auto s = sine (100.0, 480);
+        run (e, s, p);
+        check (std::abs (e.currentCenterHz() - 200.0 * std::pow (2.0, 1.0 + 2.5 / 12.0)) < 0.01,
+               "modo áudio: 200 Hz +1 oit +3 st -0,5 fine = 461,9 Hz");
+    }
+
+    // 16. Envelope: começa Env oitavas acima e chega à nota no tempo do Decay
+    {
+        auto e = prepared();
+        Params p; p.envOn = true; p.envOctaves = 3.0f; p.envDecayMs = 150.0f;
+        e.noteOn (45, p);                       // 110 Hz -> começa em 880 Hz
+        Stereo first (16);
+        run (e, first, p);
+        const double start = e.currentCenterHz();
+        Stereo half (3600);                     // +75 ms
+        run (e, half, p);
+        const double middle = e.currentCenterHz();
+        Stereo rest (3600);                     // 150 ms no total
+        run (e, rest, p);
+        std::printf ("      início %.0f Hz, 75 ms %.1f Hz, 150 ms %.2f Hz\n", start, middle, e.currentCenterHz());
+        check (std::abs (start - 880.0) < 1.0 && middle > 111.0 && middle < 200.0
+                   && std::abs (e.currentCenterHz() - 110.0) < 0.5,
+               "envelope 3 oit, 150 ms: 880 Hz no disparo, cai rápido e chega a 110 Hz");
+    }
+
+    // 17. Teto: o envelope não começa acima dele
+    {
+        auto e = prepared();
+        Params p; p.envOn = true; p.envOctaves = 10.0f; p.envCeiling = 2000.0f;
+        e.noteOn (45, p);
+        Stereo first (16);
+        run (e, first, p);
+        const bool capped = std::abs (e.currentCenterHz() - 2000.0) < 1.0;
+
+        auto e2 = prepared();
+        Params p2 = p; p2.envCeiling = 200.0f;
+        e2.noteOn (69, p2);                     // 440 Hz, já acima do teto
+        Stereo first2 (16);
+        run (e2, first2, p2);
+        check (capped && std::abs (e2.currentCenterHz() - 440.0) < 0.01,
+               "teto 2 kHz: começa em 2 kHz; nota acima do teto: sem envelope");
+    }
+
+    // 18. Envelope desligado e modo áudio não disparam
+    {
+        auto e = prepared();
+        Params p; p.envOctaves = 5.0f;          // envOn = false (padrão)
+        e.noteOn (45, p);
+        Stereo s1 (16);
+        run (e, s1, p);
+        const bool off = std::abs (e.currentCenterHz() - 110.0) < 0.01;
+
+        auto e2 = prepared();
+        Params p2; p2.midiMode = false; p2.envOn = true; p2.frequency = 300.0f;
+        e2.noteOn (45, p2);
+        Stereo s2 (16);
+        run (e2, s2, p2);
+        check (off && std::abs (e2.currentCenterHz() - 300.0) < 0.01,
+               "envelope desligado ou modo áudio: sem envelope");
+    }
+
+    // 19. Redisparo em legato
+    {
+        auto legatoCenter = [] (bool retrigger)
+        {
+            auto e = prepared();
+            Params p; p.envOn = true; p.envOctaves = 3.0f; p.envDecayMs = 50.0f; p.envRetrigger = retrigger;
+            e.noteOn (45, p);
+            Stereo wait (14400);                // 300 ms: envelope acabou
+            run (e, wait, p);
+            e.noteOn (47, p);                   // 45 ainda segurada: legato
+            Stereo first (16);
+            run (e, first, p);
+            return e.currentCenterHz();
+        };
+
+        const double off = legatoCenter (false), on = legatoCenter (true);
+        std::printf ("      legato: redisparo desligado %.1f Hz, ligado %.1f Hz\n", off, on);
+        check (off < 130.0 && on > 400.0,
+               "legato: desligado segue a nota sem envelope; ligado redispara");
+
+        auto e = prepared();
+        Params p; p.envOn = true; p.envRetrigger = false;
+        e.noteOn (45, p); e.noteOff (45);
+        Stereo wait (14400);
+        run (e, wait, p);
+        e.noteOn (47, p);                       // nota anterior solta: dispara
+        Stereo first (16);
+        run (e, first, p);
+        check (e.currentCenterHz() > 400.0, "redisparo desligado: nota separada ainda dispara");
+    }
+
+    // 20. Curva do atraso: fórmula bate com a aproximação analógica no centro
+    {
+        const double samples = DispersionEngine::stageGroupDelaySamples (110.0, 0.707, kSr, 110.0);
+        const double expected = 4.0 * 0.707 / (2.0 * kPi * 110.0) * kSr;   // 4Q/ω0
+        const double high = DispersionEngine::stageGroupDelaySamples (110.0, 0.707, kSr, 10000.0);
+        std::printf ("      110 Hz: %.1f amostras (%.2f ms), esperado %.1f; 10 kHz: %.3f ms\n",
+                     samples, samples / kSr * 1000.0, expected, high / kSr * 1000.0);
+        check (std::abs (samples / expected - 1.0) < 0.03 && high / kSr * 1000.0 < 0.05,
+               "atraso de um estágio em 110 Hz ≈ 4,1 ms; quase zero em 10 kHz");
+    }
+
+    // 21. Curva do atraso confere com o áudio: atraso medido no centro
+    {
+        // Uma senoide de 110 Hz passa por 8 estágios; o atraso de fase medido deve
+        // ser 8 × o atraso de grupo calculado (num allpass, fase/ω no centro = -π/ω0 por estágio,
+        // então comparamos o atraso de grupo com a derivada da fase medida em 109 e 111 Hz).
+        auto phaseAt = [] (double hz)
+        {
+            auto e = prepared();
+            Params p; p.midiMode = false; p.frequency = 110.0f; p.amount = 8;
+            const int n = 96000;
+            auto s = sine (hz, n);
+            const auto input = s.l;
+            run (e, s, p);
+            std::complex<double> in {}, out {};
+            for (int i = 48000; i < n; ++i)
+            {
+                const auto ref = std::polar (1.0, -2.0 * kPi * hz * i / kSr);
+                in += (double) input[(size_t) i] * ref;
+                out += (double) s.l[(size_t) i] * ref;
+            }
+            return std::arg (out / in);
+        };
+
+        double dphi = phaseAt (111.0) - phaseAt (109.0);
+        while (dphi > kPi) dphi -= 2.0 * kPi;
+        while (dphi < -kPi) dphi += 2.0 * kPi;
+        const double measured = -dphi / (2.0 * kPi * 2.0) * kSr;          // amostras
+        const double predicted = 8.0 * DispersionEngine::stageGroupDelaySamples (110.0, 0.707, kSr, 110.0);
+        std::printf ("      8 estágios em 110 Hz: medido %.0f, calculado %.0f amostras\n", measured, predicted);
+        check (std::abs (measured / predicted - 1.0) < 0.05, "curva calculada = atraso medido no áudio (±5%)");
     }
 
     std::printf ("\n%s (%d falha%s)\n", failures == 0 ? "TUDO OK" : "HÁ FALHAS",

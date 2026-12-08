@@ -10,7 +10,9 @@ PrismaProcessor::PrismaProcessor()
     auto get = [this] (const char* id) { return apvts.getRawParameterValue (id); };
 
     raw = { get ("midi"), get ("freq"), get ("octave"), get ("amount"), get ("q"),
-            get ("glide"), get ("submono"), get ("subfreq"), get ("submode") };
+            get ("glide"), get ("submono"), get ("subfreq"), get ("submode"),
+            get ("semitones"), get ("fine"), get ("envon"), get ("envoct"),
+            get ("envceil"), get ("envdecay"), get ("envretrig") };
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout PrismaProcessor::createLayout()
@@ -53,10 +55,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout PrismaProcessor::createLayou
     freqRange.setSkewForCentre (200.0f);
     number ("freq", "Frequência", freqRange, 200.0f, " Hz", 0);
 
-    integer ("octave", "Oitava", -2, 4, 1, [] (int v)
+    // Os IDs ("octave", "subfreq"...) não mudam entre versões: projetos salvos dependem deles.
+    integer ("octave", "Oitava", -2, 4, 0, [] (int v)
     {
         return (v > 0 ? "+" : "") + String (v) + String::fromUTF8 (" oit");
     });
+
+    integer ("semitones", "Semitons", -6, 6, 0, [] (int v)
+    {
+        return (v > 0 ? "+" : "") + String (v) + " st";
+    });
+
+    number ("fine", "Fine", { -1.0f, 1.0f, 0.01f }, 0.0f, " st", 2);
 
     integer ("amount", "Amount", 0, prisma::DispersionEngine::kMaxStages, 4,
              [] (int v) { return String (v); });
@@ -67,8 +77,24 @@ juce::AudioProcessorValueTreeState::ParameterLayout PrismaProcessor::createLayou
     glideRange.setSkewForCentre (60.0f);
     number ("glide", "Glide", glideRange, 0.0f, " ms", 0);
 
+    toggle ("envon", "Envelope", false);
+    number ("envoct", "Env", { 0.0f, 10.0f, 0.01f }, 3.0f, " oit", 2);
+
+    NormalisableRange<float> ceilingRange { 200.0f, 20000.0f };
+    ceilingRange.setSkewForCentre (2000.0f);
+    number ("envceil", "Teto", ceilingRange, 20000.0f, " Hz", 0);
+
+    NormalisableRange<float> decayRange { 5.0f, 1500.0f };
+    decayRange.setSkewForCentre (150.0f);
+    number ("envdecay", "Decay", decayRange, 150.0f, " ms", 0);
+
+    toggle ("envretrig", "Redisparo em legato", true);
+
     toggle ("submono", "Sub mono", false);
-    number ("subfreq", "Corte do sub", { 60.0f, 200.0f, 1.0f }, 120.0f, " Hz", 0);
+
+    NormalisableRange<float> subRange { 40.0f, 400.0f };
+    subRange.setSkewForCentre (120.0f);
+    number ("subfreq", "Corte do sub", subRange, 120.0f, " Hz", 0);
 
     layout.add (std::make_unique<AudioParameterChoice> (
         id ("submode"), String::fromUTF8 ("Sub: opção"), StringArray { "A", "B" }, 0));
@@ -91,6 +117,13 @@ prisma::Params PrismaProcessor::readParams() const
     p.subMono   = asBool (raw.subMono);
     p.subFreq   = raw.subFreq->load();
     p.subMode   = asInt (raw.subMode) == 1 ? prisma::SubMode::B : prisma::SubMode::A;
+    p.semitones = asInt (raw.semitones);
+    p.fine      = raw.fine->load();
+    p.envOn        = asBool (raw.envOn);
+    p.envOctaves   = raw.envOctaves->load();
+    p.envCeiling   = raw.envCeiling->load();
+    p.envDecayMs   = raw.envDecay->load();
+    p.envRetrigger = asBool (raw.envRetrigger);
     return p;
 }
 
@@ -139,13 +172,27 @@ void PrismaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     {
         const auto message = metadata.getMessage();
 
-        if (! message.isNoteOn())          // note off não muda nada (sample and hold)
+        // O note off não muda o centro (sample and hold); só marca a nota como solta,
+        // para o envelope saber se a próxima chega em legato
+        if (message.isNoteOff())
+        {
+            engine.noteOff (message.getNoteNumber());
+            continue;
+        }
+
+        if (message.isAllNotesOff() || message.isAllSoundOff())
+        {
+            engine.allNotesOff();
+            continue;
+        }
+
+        if (! message.isNoteOn())
             continue;
 
         const int at = juce::jlimit (position, numSamples, metadata.samplePosition);
         processRange (buffer, numChannels, position, at, params);
         position = at;
-        engine.noteOn (message.getNoteNumber());
+        engine.noteOn (message.getNoteNumber(), params);
     }
 
     processRange (buffer, numChannels, position, numSamples, params);
@@ -161,7 +208,8 @@ juce::AudioProcessorEditor* PrismaProcessor::createEditor()
 
 void PrismaProcessor::getStateInformation (juce::MemoryBlock& destination)
 {
-    const auto state = apvts.copyState();
+    auto state = apvts.copyState();
+    state.setProperty ("stateVersion", kStateVersion, nullptr);
 
     if (const auto xml = state.createXml())
         copyXmlToBinary (*xml, destination);
@@ -169,9 +217,26 @@ void PrismaProcessor::getStateInformation (juce::MemoryBlock& destination)
 
 void PrismaProcessor::setStateInformation (const void* data, int size)
 {
-    if (const auto xml = getXmlFromBinary (data, size))
-        if (xml->hasTagName (apvts.state.getType()))
-            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    const auto xml = getXmlFromBinary (data, size);
+
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
+        return;
+
+    const int version = xml->getIntAttribute ("stateVersion", 1);
+    bool savedInAudioMode = false;
+
+    for (auto* param : xml->getChildWithTagNameIterator ("PARAM"))
+        if (param->getStringAttribute ("id") == "midi")
+            savedInAudioMode = param->getDoubleAttribute ("value", 1.0) < 0.5;
+
+    // Na versão 1 a Oitava não valia no modo áudio. Um projeto salvo assim, com a
+    // Oitava em +1 (o padrão antigo), passaria a soar uma oitava acima: zera.
+    if (version < 2 && savedInAudioMode)
+        for (auto* param : xml->getChildWithTagNameIterator ("PARAM"))
+            if (param->getStringAttribute ("id") == "octave")
+                param->setAttribute ("value", 0);
+
+    apvts.replaceState (juce::ValueTree::fromXml (*xml));
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

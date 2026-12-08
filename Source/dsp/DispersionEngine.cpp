@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 
 namespace prisma
 {
@@ -9,6 +10,7 @@ namespace prisma
 namespace
 {
     constexpr double kPi = 3.14159265358979323846;
+    constexpr double kEnvTimeConstants = 6.907755278982137;  // ln(1000): Decay = queda até 0,1%
 
     double clampD (double v, double lo, double hi) { return std::min (std::max (v, lo), hi); }
 }
@@ -16,6 +18,37 @@ namespace
 double DispersionEngine::noteToHz (int noteNumber)
 {
     return 440.0 * std::pow (2.0, (noteNumber - 69) / 12.0);
+}
+
+void DispersionEngine::allpassCoefficients (double centerHz, double q, double sr, double& a1, double& a2)
+{
+    const double w0 = 2.0 * kPi * centerHz / sr;
+    const double alpha = std::sin (w0) / (2.0 * q);
+    const double a0 = 1.0 + alpha;
+
+    a1 = -2.0 * std::cos (w0) / a0;
+    a2 = (1.0 - alpha) / a0;
+}
+
+double DispersionEngine::stageGroupDelaySamples (double centerHz, double q, double sr, double hz)
+{
+    // H = (a2 + a1 z^-1 + z^-2) / (1 + a1 z^-1 + a2 z^-2)
+    // Atraso de um polinômio P: Re( Σ k p_k e^{-jωk} / Σ p_k e^{-jωk} ); o de H é o do
+    // numerador menos o do denominador.
+    double a1 = 0.0, a2 = 0.0;
+    allpassCoefficients (clampD (centerHz, 1.0, 0.49 * sr), std::max (q, (double) kMinQ), sr, a1, a2);
+
+    const double w = 2.0 * kPi * hz / sr;
+    const std::complex<double> e1 = std::polar (1.0, -w), e2 = std::polar (1.0, -2.0 * w);
+
+    auto delay = [&] (double p0, double p1, double p2)
+    {
+        const auto sum = p0 + p1 * e1 + p2 * e2;
+        const auto weighted = p1 * e1 + 2.0 * p2 * e2;
+        return (weighted / sum).real();
+    };
+
+    return delay (a2, a1, 1.0) - delay (1.0, a1, a2);
 }
 
 void DispersionEngine::prepare (double newSampleRate, int numChannels)
@@ -32,22 +65,49 @@ void DispersionEngine::reset()
 
     lp1.clear(); lp2.clear(); hp1.clear(); hp2.clear();
     needsSnap = true;
-    appliedLog2 = appliedQ = appliedCut = -1.0;
+    envLevel = envOffset = 0.0;
+    appliedHz = appliedQ = appliedCut = -1.0;
     activeStages = 0;
 }
 
-void DispersionEngine::noteOn (int noteNumber)
+void DispersionEngine::noteOn (int noteNumber, const Params& p)
 {
-    if (noteNumber >= 0 && noteNumber <= 127)
-        note = noteNumber;
+    if (noteNumber < 0 || noteNumber > 127)
+        return;
+
+    const bool legato = held.any();
+    held.set ((size_t) noteNumber);
+    note = noteNumber;
+
+    if (p.envOn && p.midiMode && (p.envRetrigger || ! legato))
+        envLevel = 1.0;
 }
 
-double DispersionEngine::targetCenterHz (const Params& p) const
+void DispersionEngine::noteOff (int noteNumber)
+{
+    if (noteNumber >= 0 && noteNumber <= 127)
+        held.reset ((size_t) noteNumber);
+}
+
+void DispersionEngine::allNotesOff()
+{
+    held.reset();
+}
+
+double DispersionEngine::baseLog2 (const Params& p) const
 {
     double hz = p.frequency;
 
     if (p.midiMode && note >= 0)
-        hz = noteToHz (note) * std::pow (2.0, p.octave);
+        hz = noteToHz (note);
+
+    const double shift = p.octave + (p.semitones + (double) p.fine) / 12.0;
+    return std::log2 (clampD (hz, 1.0, 100000.0)) + shift;
+}
+
+double DispersionEngine::finalHz (double log2Hz, const Params& p) const
+{
+    double hz = std::pow (2.0, log2Hz);
 
     // Opção A: a dispersão age só acima do corte, então o centro não desce dele
     if (p.subMono && p.subMode == SubMode::A)
@@ -56,21 +116,20 @@ double DispersionEngine::targetCenterHz (const Params& p) const
     return clampD (hz, 10.0, 0.45 * sampleRate);
 }
 
+double DispersionEngine::targetCenterHz (const Params& p) const
+{
+    return finalHz (baseLog2 (p), p);
+}
+
 double DispersionEngine::currentCenterHz() const
 {
-    return std::pow (2.0, currentLog2);
+    return lastCenterHz;
 }
 
 void DispersionEngine::updateAllpass (double centerHz, double q)
 {
-    // Allpass de 2ª ordem (RBJ). Os coeficientes são os mesmos em todos os estágios.
-    const double w0 = 2.0 * kPi * centerHz / sampleRate;
-    const double alpha = std::sin (w0) / (2.0 * q);
-    const double cosw = std::cos (w0);
-    const double a0 = 1.0 + alpha;
-
-    const double a1 = -2.0 * cosw / a0;
-    const double a2 = (1.0 - alpha) / a0;
+    double a1 = 0.0, a2 = 0.0;
+    allpassCoefficients (centerHz, q, sampleRate, a1, a2);
 
     for (auto& s : stages)
     {
@@ -128,7 +187,7 @@ void DispersionEngine::process (float* const* data, int numChannels, int numSamp
     activeStages = wantedStages;
 
     const double q = clampD (p.q, kMinQ, 1.41);
-    const double targetLog2 = std::log2 (targetCenterHz (p));
+    const double targetLog2 = baseLog2 (p);
 
     if (needsSnap)
     {
@@ -136,8 +195,14 @@ void DispersionEngine::process (float* const* data, int numChannels, int numSamp
         needsSnap = false;
     }
 
-    const double smoothMs = std::max ((double) p.glideMs, kMinSmoothMs);
-    const double step = std::exp (-(double) kSubBlock / (smoothMs * 0.001 * sampleRate));
+    const bool envActive = p.envOn && p.midiMode;
+    if (! envActive)
+        envLevel = 0.0;
+
+    const double glideSamples = std::max ((double) p.glideMs, kMinSmoothMs) * 0.001 * sampleRate;
+    const double envSamples = clampD (p.envDecayMs, 1.0, 5000.0) * 0.001 * sampleRate / kEnvTimeConstants;
+    const double ceilingLog2 = std::log2 (clampD (p.envCeiling, 20.0, 0.45 * sampleRate));
+    const double envRange = clampD (p.envOctaves, 0.0, 12.0);
 
     const double cut = clampD (p.subFreq, 20.0, 0.45 * sampleRate);
     if (p.subMono && cut != appliedCut)
@@ -149,16 +214,31 @@ void DispersionEngine::process (float* const* data, int numChannels, int numSamp
     for (int start = 0; start < numSamples; start += kSubBlock)
     {
         const int end = std::min (start + kSubBlock, numSamples);
+        const double length = end - start;
 
-        // Frequência central caminha em escala logarítmica até o alvo
-        currentLog2 = targetLog2 + (currentLog2 - targetLog2) * step;
+        // Centro caminha em escala logarítmica até o alvo (Glide)
+        currentLog2 = targetLog2 + (currentLog2 - targetLog2) * std::exp (-length / glideSamples);
         if (std::abs (currentLog2 - targetLog2) < 1.0e-5)
             currentLog2 = targetLog2;
 
-        if (currentLog2 != appliedLog2 || q != appliedQ)
+        // Envelope: começa até envRange oitavas acima, sem passar do Teto
+        envOffset = 0.0;
+        if (envLevel > 0.0)
         {
-            updateAllpass (std::pow (2.0, currentLog2), q);
-            appliedLog2 = currentLog2;
+            const double room = clampD (ceilingLog2 - currentLog2, 0.0, envRange);
+            envOffset = envLevel * room;
+            envLevel *= std::exp (-length / envSamples);
+            if (envLevel < 1.0e-4)
+                envLevel = 0.0;
+        }
+
+        const double centerHz = finalHz (currentLog2 + envOffset, p);
+        lastCenterHz = centerHz;
+
+        if (centerHz != appliedHz || q != appliedQ)
+        {
+            updateAllpass (centerHz, q);
+            appliedHz = centerHz;
             appliedQ = q;
         }
 

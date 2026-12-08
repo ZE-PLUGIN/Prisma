@@ -30,6 +30,8 @@ private:
         std::unique_ptr<juce::Label> label;
         std::unique_ptr<juce::Slider> slider;
         std::unique_ptr<State::SliderAttachment> attachment;
+
+        void setAlpha (float a) { label->setAlpha (a); slider->setAlpha (a); }
     };
 
     struct Toggle
@@ -38,9 +40,11 @@ private:
         std::unique_ptr<State::ButtonAttachment> attachment;
     };
 
-    Knob& addKnob (const char* id, const char* title, int x, int y);
-    Toggle& addToggle (const char* id, int x, int y, int width);
+    Knob& addKnob (const char* id, const char* title, juce::Rectangle<int> area,
+                   juce::Slider::SliderStyle = juce::Slider::RotaryHorizontalVerticalDrag);
+    Toggle& addToggle (const char* id, juce::Rectangle<int> area);
     void paintCanvas (juce::Graphics&);
+    void paintCurve (juce::Graphics&);
     void timerCallback() override;
 
     PrismaProcessor& plugin;
@@ -48,10 +52,14 @@ private:
     Canvas canvas;
     std::vector<std::unique_ptr<Knob>> knobs;
     std::vector<std::unique_ptr<Toggle>> toggles;
-    Knob* freqKnob = nullptr;    Knob* octaveKnob = nullptr;
+
     Knob* subFreqKnob = nullptr;
+    std::vector<Knob*> envKnobs;
     Toggle* modeToggle = nullptr; Toggle* subToggle = nullptr; Toggle* subModeToggle = nullptr;
+    Toggle* envToggle = nullptr;  Toggle* retriggerToggle = nullptr;
+
     juce::String info;
+    juce::String curveSignature;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PrismaEditor)
 };
